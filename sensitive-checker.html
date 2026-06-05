@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>敏感词检测工具 + 字幕导入</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; max-width: 750px; margin: auto; }
+        textarea { width: 100%; height: 140px; padding: 10px; font-size: 16px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; margin-top: 5px; }
+        button { margin-top: 10px; padding: 8px 18px; font-size: 14px; cursor: pointer; border: none; border-radius: 6px; }
+        .btn-primary { background: #3370ff; color: white; }
+        .btn-primary:hover { background: #2860d9; }
+        .btn-secondary { background: #f0f0f0; color: #333; }
+        .btn-secondary:hover { background: #e0e0e0; }
+        .btn-warning { background: #ff4d4f; color: white; }
+        .btn-warning:hover { background: #d9363e; }
+        .result { margin-top: 20px; padding: 15px; background: #f5f5f5; border-radius: 6px; line-height: 1.8; }
+        .highlight { background-color: #ffe58f; padding: 0 2px; border-radius: 3px; }
+        .summary { color: #d4380d; font-weight: bold; margin-bottom: 10px; }
+        .panel { background: #fafafa; border: 1px solid #e8e8e8; border-radius: 8px; padding: 15px; margin-top: 15px; }
+        .word-count { color: #666; font-size: 13px; margin-left: 10px; }
+        hr { border: none; border-top: 1px solid #eee; margin: 20px 0; }
+        .button-group { display: flex; gap: 10px; flex-wrap: wrap; }
+        .srt-item { margin-bottom: 12px; padding: 10px; background: #fff; border-left: 4px solid #3370ff; border-radius: 4px; }
+        .srt-time { font-size: 13px; color: #888; margin-bottom: 5px; }
+        .srt-text { line-height: 1.6; }
+    </style>
+</head>
+<body>
+    <h2>🔍 敏感词检测</h2>
+    <textarea id="inputText" placeholder="请粘贴要检测的文本..."></textarea>
+    <button class="btn-primary" onclick="checkWords()">立即检测</button>
+
+    <!-- SRT 导入区域 -->
+    <div style="margin-top: 15px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <input type="file" id="srtFileInput" accept=".srt,.txt" style="display:none" onchange="handleSRTFile(this)">
+        <button class="btn-secondary" onclick="document.getElementById('srtFileInput').click()">📁 导入SRT字幕文件检测</button>
+        <span style="color:#888; font-size:13px;">支持 .srt 格式</span>
+    </div>
+
+    <!-- 手动检测结果 -->
+    <div id="resultArea" class="result" style="display:none;"></div>
+
+    <!-- SRT 检测结果 -->
+    <div id="srtResultArea" class="result" style="display:none;"></div>
+
+    <hr>
+    <button id="toggleDictBtn" class="btn-secondary" onclick="toggleDictPanel()">📋 管理词库</button>
+    <span id="currentWordCount" class="word-count"></span>
+
+    <div id="dictPanel" class="panel" style="display:none;">
+        <p><strong>导入词库</strong>（每行一个敏感词，重复词会自动去重）</p>
+        <textarea id="dictImport" placeholder="例如：&#10;违规&#10;广告&#10;诈骗&#10;测试敏感词"></textarea>
+        <div class="button-group" style="margin-top:10px;">
+            <button class="btn-primary" onclick="importDict()">导入并应用</button>
+            <button class="btn-secondary" onclick="exportDict()">导出当前词库</button>
+            <button class="btn-warning" onclick="resetDict()">恢复默认词库</button>
+        </div>
+    </div>
+
+    <script>
+        // ====== 默认敏感词列表 ======
+        const DEFAULT_WORDS = ["敏感词示例1", "敏感词示例2", "违规", "广告", "测试词"];
+
+        let sensitiveWords = [];
+        const STORAGE_KEY = 'customSensitiveWords';
+
+        // 初始化词库
+        function loadWords() {
+            const stored = localStorage.getItem(STORAGE_KEY);
+            if (stored) {
+                try {
+                    const arr = JSON.parse(stored);
+                    if (Array.isArray(arr) && arr.length > 0) {
+                        sensitiveWords = arr;
+                        return;
+                    }
+                } catch(e) {}
+            }
+            sensitiveWords = [...DEFAULT_WORDS];
+        }
+
+        function saveWords(words) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(words));
+        }
+
+        function updateWordCountDisplay() {
+            const span = document.getElementById('currentWordCount');
+            if (span) {
+                span.textContent = `（当前词库共 ${sensitiveWords.length} 个词）`;
+            }
+        }
+
+        // 转义 HTML
+        function escapeHtml(text) {
+            const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+            return text.replace(/[&<>"']/g, (m) => map[m]);
+        }
+
+        // 核心检测函数：输入纯文本，输出 { foundWords, highlightedHtml }
+        function analyzeText(text) {
+            let safe = escapeHtml(text);
+            let foundWords = [];
+
+            sensitiveWords.forEach(word => {
+                if (!word) return;
+                const escapedWord = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const regex = new RegExp(escapedWord, 'g');
+                if (regex.test(safe)) {
+                    foundWords.push(word);
+                    regex.lastIndex = 0;
+                    safe = safe.replace(regex, `<span class="highlight">${word}</span>`);
+                }
+            });
+
+            // 将换行转为 <br>（高亮标签内不会包含换行，安全转换）
+            safe = safe.replace(/\n/g, '<br>');
+
+            return {
+                foundWords: [...new Set(foundWords)],
+                highlightedHtml: safe
+            };
+        }
+
+        // 手动输入检测
+        function checkWords() {
+            const input = document.getElementById('inputText').value;
+            const resultArea = document.getElementById('resultArea');
+            if (!input.trim()) {
+                resultArea.style.display = 'block';
+                resultArea.innerHTML = '<span style="color:#999;">请输入文本后再检测。</span>';
+                return;
+            }
+
+            const { foundWords, highlightedHtml } = analyzeText(input);
+            let summaryHTML = '';
+            if (foundWords.length > 0) {
+                summaryHTML = `<div class="summary">⚠️ 检测到 ${foundWords.length} 个敏感词：${foundWords.join('、')}</div>`;
+            } else {
+                summaryHTML = `<div style="color:#52c41a;">✅ 未发现敏感词</div>`;
+            }
+
+            resultArea.style.display = 'block';
+            resultArea.innerHTML = summaryHTML + '<div style="margin-top:10px;">' + highlightedHtml + '</div>';
+        }
+
+        // ========== SRT 解析与检测 ==========
+        function parseSRT(content) {
+            const blocks = [];
+            const rawBlocks = content.trim().split(/\n\s*\n/);
+            rawBlocks.forEach(block => {
+                const lines = block.trim().split('\n');
+                if (lines.length >= 2) {
+                    const timeMatch = lines[1].match(/(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2},\d{3})/);
+                    if (timeMatch) {
+                        const start = timeMatch[1];
+                        const end = timeMatch[2];
+                        const text = lines.slice(2).join('\n');
+                        blocks.push({ start, end, text });
+                    }
+                }
+            });
+            return blocks;
+        }
+
+        function handleSRTFile(input) {
+            const srtResult = document.getElementById('srtResultArea');
+            const file = input.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    const content = e.target.result;
+                    const blocks = parseSRT(content);
+                    if (blocks.length === 0) {
+                        srtResult.style.display = 'block';
+                        srtResult.innerHTML = '<span style="color:#ff4d4f;">⚠️ 未识别到有效的 SRT 字幕块，请检查文件格式。</span>';
+                        return;
+                    }
+
+                    // 检测每个字幕块
+                    const issues = [];
+                    blocks.forEach(block => {
+                        const { foundWords, highlightedHtml } = analyzeText(block.text);
+                        if (foundWords.length > 0) {
+                            issues.push({
+                                start: block.start,
+                                end: block.end,
+                                found: foundWords,
+                                html: highlightedHtml
+                            });
+                        }
+                    });
+
+                    // 构建结果 HTML
+                    let resultHTML = '';
+                    if (issues.length === 0) {
+                        resultHTML = '<div style="color:#52c41a;">✅ 字幕文件全部通过，未发现敏感词。</div>';
+                    } else {
+                        resultHTML = `<div class="summary">⚠️ 字幕中共发现 ${issues.length} 个片段包含敏感词</div>`;
+                        issues.forEach((item, idx) => {
+                            resultHTML += `
+                                <div class="srt-item">
+                                    <div class="srt-time">🕒 ${item.start} → ${item.end}</div>
+                                    <div class="srt-text">${item.html}</div>
+                                </div>
+                            `;
+                        });
+                    }
+
+                    srtResult.style.display = 'block';
+                    srtResult.innerHTML = resultHTML;
+                } catch (err) {
+                    srtResult.style.display = 'block';
+                    srtResult.innerHTML = '<span style="color:#ff4d4f;">❌ 文件读取或解析出错：' + err.message + '</span>';
+                }
+            };
+            reader.readAsText(file, 'UTF-8');
+        }
+
+        // ========== 词库管理（不变） ==========
+        function toggleDictPanel() {
+            const panel = document.getElementById('dictPanel');
+            panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+        }
+
+        function importDict() {
+            const raw = document.getElementById('dictImport').value.trim();
+            if (!raw) {
+                alert('请先在文本框中粘贴词库内容（每行一个词）。');
+                return;
+            }
+            const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
+            const uniqueWords = [...new Set(lines)];
+            if (uniqueWords.length === 0) {
+                alert('未识别到有效词汇，请检查格式。');
+                return;
+            }
+            sensitiveWords = uniqueWords;
+            saveWords(sensitiveWords);
+            updateWordCountDisplay();
+            alert(`词库更新成功！当前共 ${sensitiveWords.length} 个敏感词。`);
+        }
+
+        function exportDict() {
+            if (sensitiveWords.length === 0) {
+                alert('当前词库为空，无法导出。');
+                return;
+            }
+            const content = sensitiveWords.join('\n');
+            const blob = new Blob([content], { type: 'text/plain' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'sensitive_words_backup.txt';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        function resetDict() {
+            if (confirm('确定要恢复默认词库并清除所有已导入的敏感词吗？')) {
+                sensitiveWords = [...DEFAULT_WORDS];
+                localStorage.removeItem(STORAGE_KEY);
+                updateWordCountDisplay();
+                document.getElementById('dictImport').value = '';
+                alert('已恢复默认词库。');
+            }
+        }
+
+        window.onload = function() {
+            loadWords();
+            updateWordCountDisplay();
+        };
+    </script>
+</body>
+</html>
